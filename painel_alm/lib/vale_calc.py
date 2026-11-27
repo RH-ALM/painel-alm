@@ -377,7 +377,9 @@ def gerar_recibos_zip(linhas, competencia, recibos_pdfs_info=None):
                     c.showPage()
                 recibo(c, TOPO + (i % 3) * PASSO, emp, l["codigo"], l["funcionario"], l["dias"], l["unit"], l["devido"], l["verba"])
             c.save()
-            nome = f"{empresa.upper()} - RECIBOS {competencia.replace('/', '.')}.pdf"
+            ce = itens[0].get("cod_empresa")
+            nome = (f"{int(ce):02d} - {empresa.upper()} - VA {competencia.replace('/', '.')}.pdf" if ce
+                    else f"{empresa.upper()} - RECIBOS {competencia.replace('/', '.')}.pdf")
             z.writestr(nome, pdf_buf.getvalue())
     return buf.getvalue(), len(grupos)
 
@@ -423,3 +425,62 @@ def gerar_planilha(linhas, competencia):
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------
+# Fonte única: EXTRATO ANALÍTICO do Domínio (rubrica 203 = o que é pago)
+# ----------------------------------------------------------------------------
+RX_OCORR = re.compile(r"FALTA|FERIAS|ABONO|AFAST|MATERNIDADE|APOSENT|DOENCA|SALDO DE SALARIO|RESCIS|LICENCA", re.I)
+
+
+def linhas_do_extrato(extratos, competencia):
+    """extratos: lista de dicts do extrato_dominio.ler_extrato.
+    Devolve uma linha por empregado com 203 (vai para recibo) e linhas de alerta."""
+    ini, fim = _competencia(competencia)
+    mmaaaa = ini.strftime("%m/%Y")
+    out = []
+    for e in extratos:
+        nome_emp, cod_emp = e.get("nome", ""), e.get("codigo")
+        base = {"cod_empresa": cod_emp, "empresa": nome_emp, "tipo_id": e.get("tipo_id") or "CNPJ", "id": e.get("cnpj") or ""}
+        paga = any(r["cod"] == 203 and r["valor"] for p in e["empregados"] for r in p["rubricas"])
+        if e.get("competencia") and e["competencia"] != mmaaaa:
+            out.append(dict(base, codigo="", funcionario="(arquivo)", situacao="", verba="-", unit=None, dias=None,
+                            valor=None, status="VERIFICAR", obs=f"Extrato é da competência {e['competencia']}, não {mmaaaa}"))
+        for p in e["empregados"]:
+            if p["tipo"] == "contribuinte":
+                continue
+            v = round(sum(r["valor"] for r in p["rubricas"] if r["cod"] == 203), 2)
+            sit = (p.get("situacao") or "").strip()
+            ativo = sit.lower() == "trabalhando"
+            ocorr = sorted({r["desc"] for r in p["rubricas"] if RX_OCORR.search(r["desc"]) and r["valor"]})
+            adm_mes = (p.get("admissao") or "")[3:] == mmaaaa
+            linha = dict(base, codigo=p["cod"], funcionario=p["nome"], situacao=sit)
+            if not v:
+                if paga and ativo and not ocorr:
+                    out.append(dict(linha, verba="-", unit=None, dias=None, valor=None, status="VERIFICAR",
+                                    obs="Trabalhando, sem 203, e colegas da empresa recebem" + (" (admitido no mês)" if adm_mes else "")))
+                continue
+            verba, unit = verba_da_linha(v)
+            dias = v / unit
+            obs, status = [], "OK"
+            if abs(dias - round(dias)) > 0.001:
+                obs.append(f"valor não fecha dias inteiros ({dias:.2f})"); status = "VERIFICAR"
+            if not ativo:
+                obs.append(f"situação: {sit}"); status = "VERIFICAR"
+            if ocorr and round(dias) >= 26:
+                obs.append("26 dias com ocorrência no mês: " + ", ".join(ocorr[:3])); status = "VERIFICAR"
+            if adm_mes:
+                obs.append(f"admitido em {p['admissao']}")
+            out.append(dict(linha, verba=verba, unit=unit, dias=int(round(dias)), valor=v, status=status,
+                            valor_relacao=v, obs="; ".join(obs)))
+    return out
+
+
+def planilha_extrato(linhas, competencia):
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = "VA " + competencia.replace("/", ".")
+    cols = ["cod_empresa", "empresa", "codigo", "funcionario", "situacao", "verba", "dias", "valor", "status", "obs"]
+    ws.append(cols)
+    for l in linhas:
+        ws.append([l.get(c) for c in cols])
+    b = io.BytesIO(); wb.save(b); return b.getvalue()
