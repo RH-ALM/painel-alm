@@ -373,6 +373,14 @@ def _montar_resultados(extratos, guias_fgts, guias_dctfweb, clientes, avisos):
         if valor_fgts is not None:
             guia_fgts = _melhor_guia(_achar_guia(guias_fgts, cnpj_norm, dado.get("nome")), valor_fgts, _extrair_valor_guia_fgts)
             valor_guia_fgts, status_fgts, arq_fgts = _conciliar_guia(valor_fgts, guia_fgts, _extrair_valor_guia_fgts)
+            # a Guia Rápida do FGTS Digital emite o débito MAIS ANTIGO em aberto: confere a competência
+            comp_ext = re.search(r"Compet[êe]ncia:\s*(\d{2}/\d{4})", dado["texto"])
+            if guia_fgts is not None and comp_ext:
+                comps_guia = set(re.findall(r"^\s*(\d{2}/\d{4})\s+\d+\s+[\d.]+,\d{2}", guia_fgts["texto"], re.M))
+                if comps_guia and comp_ext.group(1) not in comps_guia:
+                    status_fgts = "X"
+                    avisos.append(f"❌ {guia_fgts['arquivo']}: a guia é da competência {', '.join(sorted(comps_guia))} "
+                                  f"(débito atrasado), não de {comp_ext.group(1)}")
         else:
             guia_fgts = None
             valor_guia_fgts, status_fgts, arq_fgts = None, "!", None  # não dá pra conciliar sem o valor de referência
