@@ -357,11 +357,14 @@ def gerar_recibos_zip(linhas, competencia, recibos_pdfs_info=None):
         c.setFont(fonte, 10.9)
         c.drawCentredString(cx, top(183.9 + 8.4), f"{cod} - {nome.upper()}")
 
+    # O recibo sai com o valor da RELAÇÃO do Domínio (o que é pago de fato).
+    # O cálculo do painel (devido/dias) serve só para apontar diferença na tela.
     grupos = defaultdict(list)
     for l in linhas:
-        if l["devido"] is None or not l["dias"]:
+        v, u = l.get("valor_relacao") or 0, l.get("unit")
+        if v <= 0 or not u:
             continue
-        grupos[l["empresa"]].append(l)
+        grupos[l["empresa"]].append(dict(l, devido=v, dias=int(round(v / u))))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
