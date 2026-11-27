@@ -191,6 +191,35 @@ def montar_caminhos(base_drive, ano, mes):
     return pasta_extratos, pasta_guias_fgts, pasta_guias_dctfweb
 
 
+def _guardar(dados, chave, item):
+    """Mais de um PDF da mesma empresa (ex.: Folha Mensal + Adiantamento 13º,
+    ou guia mensal + guia rescisória): o primeiro fica, os outros vão em 'outros'."""
+    if chave in dados:
+        dados[chave].setdefault("outros", []).append(item)
+    else:
+        dados[chave] = item
+
+
+def _calculo(texto):
+    m = re.search(r"C[áa]lculo:\s*(.+?)(?:\s{2,}|\s+Horas|\n)", texto)
+    return m.group(1).strip() if m else "Folha Mensal"
+
+
+def _todos(dado):
+    return [dado] + list(dado.get("outros", [])) if dado else []
+
+
+def _melhor_guia(guia, esperado, extrator):
+    """Entre as guias da empresa (pode haver mensal + rescisória, ou 2 DCTFWeb
+    em dezembro), usa a que bate com o esperado; senão a primeira."""
+    cands = _todos(guia)
+    for g in cands:
+        v = extrator(g["texto"])
+        if v is not None and esperado is not None and abs(v - esperado) < 0.05:
+            return g
+    return guia
+
+
 def _ler_pasta(pasta):
     """Lê todos os PDFs de uma pasta e retorna dict {cnpj_normalizado: {...}}"""
     dados = {}
@@ -204,7 +233,7 @@ def _ler_pasta(pasta):
             if not cnpj:
                 erros.append(f"{pdf_path.name}: não achei CNPJ no PDF")
                 continue
-            dados[_chave_cnpj(cnpj)] = {"texto": texto, "cnpj": cnpj, "arquivo": pdf_path.name, "nome": _extrair_nome(texto)}
+            _guardar(dados, _chave_cnpj(cnpj), {"texto": texto, "cnpj": cnpj, "arquivo": pdf_path.name, "nome": _extrair_nome(texto)})
         except Exception as e:
             erros.append(f"{pdf_path.name}: erro ao ler ({e})")
     return dados, erros
@@ -224,7 +253,7 @@ def _ler_pasta_drive(drive, pasta_id):
             if not cnpj:
                 erros.append(f"{arq['name']}: não achei CNPJ no PDF")
                 continue
-            dados[_chave_cnpj(cnpj)] = {"texto": texto, "cnpj": cnpj, "arquivo": arq["name"], "nome": _extrair_nome(texto)}
+            _guardar(dados, _chave_cnpj(cnpj), {"texto": texto, "cnpj": cnpj, "arquivo": arq["name"], "nome": _extrair_nome(texto)})
         except Exception as e:
             erros.append(f"{arq['name']}: erro ao ler ({e})")
     return dados, erros
@@ -307,9 +336,28 @@ def _achar_empresa_cliente(clientes, cnpj_norm, nome_extrato, docs_extras=()):
 def _montar_resultados(extratos, guias_fgts, guias_dctfweb, clientes, avisos):
     resultados = []
     for cnpj_norm, dado in extratos.items():
-        valor_fgts = _extrair_valor_fgts(dado["texto"])
-        total_inss = _extrair_total_inss(dado["texto"])
-        total_irrf = _extrair_valor_irrf(dado["texto"])
+        # FGTS: soma todos os cálculos da empresa (Folha, Adiantamento 13º, 13º, Complementar).
+        # INSS+IRRF (DCTFWeb mensal): só os cálculos que não são de 13º — o INSS/IRRF do 13º
+        # vai na DCTFWeb anual (13º), não na mensal.
+        partes, valor_fgts, total_inss, total_irrf, falta = [], 0.0, 0.0, 0.0, []
+        for d in _todos(dado):
+            calc = _calculo(d["texto"])
+            vf = _extrair_valor_fgts(d["texto"])
+            if vf is None:
+                falta.append("fgts")
+            else:
+                valor_fgts += vf
+                partes.append(f"{calc} {vf:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."))
+            if "13" not in calc:
+                vi, vr = _extrair_total_inss(d["texto"]), _extrair_valor_irrf(d["texto"])
+                if vi is None: falta.append("inss")
+                else: total_inss += vi
+                if vr is None: falta.append("irrf")
+                else: total_irrf += vr
+        valor_fgts = round(valor_fgts, 2) if "fgts" not in falta or partes else None
+        total_inss = round(total_inss, 2) if "inss" not in falta else None
+        total_irrf = round(total_irrf, 2) if "irrf" not in falta else None
+        fgts_detalhe = " + ".join(partes)
 
         if valor_fgts is None:
             avisos.append(f"❌ {dado['arquivo']}: NÃO achei 'Valor do FGTS' — confere o PDF, isso não devia faltar")
@@ -323,14 +371,14 @@ def _montar_resultados(extratos, guias_fgts, guias_dctfweb, clientes, avisos):
         # acha as guias ANTES do cliente -- o CPF/CNPJ de dentro delas
         # (uma vez achadas por nome) serve de pista extra pra achar o cliente
         if valor_fgts is not None:
-            guia_fgts = _achar_guia(guias_fgts, cnpj_norm, dado.get("nome"))
+            guia_fgts = _melhor_guia(_achar_guia(guias_fgts, cnpj_norm, dado.get("nome")), valor_fgts, _extrair_valor_guia_fgts)
             valor_guia_fgts, status_fgts, arq_fgts = _conciliar_guia(valor_fgts, guia_fgts, _extrair_valor_guia_fgts)
         else:
             guia_fgts = None
             valor_guia_fgts, status_fgts, arq_fgts = None, "!", None  # não dá pra conciliar sem o valor de referência
 
         if esperado_inss is not None:
-            guia_dctf = _achar_guia(guias_dctfweb, cnpj_norm, dado.get("nome"))
+            guia_dctf = _melhor_guia(_achar_guia(guias_dctfweb, cnpj_norm, dado.get("nome")), esperado_inss, _extrair_valor_guia_dctf)
             valor_guia_dctf, status_dctf, arq_dctf = _conciliar_guia(esperado_inss, guia_dctf, _extrair_valor_guia_dctf)
         else:
             guia_dctf = None
@@ -344,7 +392,7 @@ def _montar_resultados(extratos, guias_fgts, guias_dctfweb, clientes, avisos):
         # nenhuma empresa é descartada — mesmo com falha de extração, ela aparece na lista com status "!" (erro)
         resultados.append({
             "codigo": codigo, "empresa": empresa or dado["cnpj"], "cnpj": dado["cnpj"],
-            "valor_fgts": valor_fgts, "guia_fgts": valor_guia_fgts, "status_fgts": status_fgts,
+            "valor_fgts": valor_fgts, "fgts_detalhe": fgts_detalhe, "guia_fgts": valor_guia_fgts, "status_fgts": status_fgts,
             "total_inss": total_inss, "total_irrf": total_irrf, "esperado_inss": esperado_inss,
             "guia_dctf": valor_guia_dctf, "status_dctf": status_dctf,
             "arquivo_extrato": dado["arquivo"], "arquivo_guia_fgts": arq_fgts, "arquivo_guia_dctf": arq_dctf,
@@ -375,7 +423,7 @@ def _ler_arquivos_upload(arquivos_upload):
             if not cnpj:
                 erros.append(f"{arq.name}: não achei CNPJ no PDF")
                 continue
-            dados[_chave_cnpj(cnpj)] = {"texto": texto, "cnpj": cnpj, "arquivo": arq.name, "nome": _extrair_nome(texto)}
+            _guardar(dados, _chave_cnpj(cnpj), {"texto": texto, "cnpj": cnpj, "arquivo": arq.name, "nome": _extrair_nome(texto)})
         except Exception as e:
             erros.append(f"{arq.name}: erro ao ler ({e})")
     return dados, erros

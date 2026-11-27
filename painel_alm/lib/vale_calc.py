@@ -440,6 +440,8 @@ def linhas_do_extrato(extratos, competencia):
     mmaaaa = ini.strftime("%m/%Y")
     out = []
     for e in extratos:
+        if (e.get("calculo") or "Folha Mensal").strip() != "Folha Mensal":
+            continue    # extrato de Adiantamento 13º, 13º, Complementar etc.: a 203 só existe na Folha Mensal
         nome_emp, cod_emp = e.get("nome", ""), e.get("codigo")
         base = {"cod_empresa": cod_emp, "empresa": nome_emp, "tipo_id": e.get("tipo_id") or "CNPJ", "id": e.get("cnpj") or ""}
         paga = any(r["cod"] == 203 and r["valor"] for p in e["empregados"] for r in p["rubricas"])
