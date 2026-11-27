@@ -464,6 +464,12 @@ def linhas_do_extrato(extratos, competencia):
                 continue
             verba, unit = verba_da_linha(v)
             dias = v / unit
+            if "demit" in sit.lower():
+                # quem saiu não recebe diária do mês seguinte: não gera recibo, só avisa
+                out.append(dict(linha, verba=verba, unit=unit, dias=None, valor=None, status="VERIFICAR",
+                                obs=f"Demitido com 203 de R$ {v:,.2f} lançada: NÃO gera recibo; tirar a 203 no Domínio"
+                                    .replace(",", "X").replace(".", ",").replace("X", ".")))
+                continue
             obs, status = [], "OK"
             if abs(dias - round(dias)) > 0.001:
                 obs.append(f"valor não fecha dias inteiros ({dias:.2f})"); status = "VERIFICAR"
