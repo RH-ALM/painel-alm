@@ -4,7 +4,51 @@ import os
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'lib'))
 import db
-from dctfweb_conciliacao import conciliar_via_upload
+from dctfweb_conciliacao import conciliar_via_upload, _chave_cnpj
+
+PLANILHA_CLIENTES = os.path.join(os.path.dirname(__file__), '..', '..', 'CNPJ_-_CPF.xlsx')
+
+
+def _doc_formatado(valor):
+    """CNPJ/CPF da planilha no formato com pontuação. Devolve os zeros à
+    esquerda que o Excel come quando a célula é número."""
+    if isinstance(valor, float) and valor.is_integer():
+        valor = int(valor)
+    d = ''.join(ch for ch in str(valor or '') if ch.isdigit())
+    if not d:
+        return ''
+    if len(d) <= 11:
+        d = d.zfill(11)
+        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
+    d = d.zfill(14)
+    return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+
+
+def _completar_com_planilha(clientes):
+    """Acrescenta à lista do banco os clientes da CNPJ_-_CPF.xlsx que não
+    estão cadastrados em Configurações (só leitura, não grava no banco)."""
+    try:
+        import openpyxl
+        ws = openpyxl.load_workbook(PLANILHA_CLIENTES, data_only=True, read_only=True)['Plan1']
+    except Exception:
+        return clientes
+    ja_tem = {_chave_cnpj(c.get('cnpj')) for c in clientes}
+    extras = []
+    for row in ws.iter_rows(min_row=3, values_only=True):
+        if len(row) < 5 or row[0] is None or row[1] is None or row[4] is None:
+            continue
+        doc = _doc_formatado(row[4])
+        chave = _chave_cnpj(doc)
+        if not doc or chave in ja_tem:
+            continue
+        try:
+            codigo = int(row[0])
+        except (TypeError, ValueError):
+            continue
+        extras.append({'codigo': codigo, 'empresa': str(row[1]).strip(),
+                       'nome': str(row[2] or '').strip(), 'cnpj': doc})
+        ja_tem.add(chave)
+    return clientes + extras
 
 st.title("🧾 Conciliação FGTS / DCTFWEB")
 st.caption(
@@ -29,7 +73,7 @@ with col3:
     )
 
 if st.button("🔍 Conciliar", type="primary", disabled=not arquivos_extratos):
-    clientes = db.listar_clientes()
+    clientes = _completar_com_planilha(db.listar_clientes())
     with st.spinner("Lendo PDFs e conciliando..."):
         resultados, avisos = conciliar_via_upload(arquivos_extratos, arquivos_guias_fgts, arquivos_guias_dctf, clientes)
 
@@ -80,7 +124,9 @@ if st.button("🔍 Conciliar", type="primary", disabled=not arquivos_extratos):
                 f"<td style='padding:6px;'>{r['codigo'] if r['codigo'] is not None else '-'}</td>"
                 f"<td style='padding:6px;'>{r['empresa']}</td>"
                 f"<td style='padding:6px;'>{r['cnpj']}</td>"
-                f"<td style='padding:6px;'>{fmt(r['valor_fgts'])}</td>"
+                f"<td style='padding:6px;'>{fmt(r['valor_fgts'])}"
+                + (f"<br><span style='font-size:11px;color:#888'>{r.get('fgts_detalhe')}</span>" if r.get('fgts_detalhe') and ' + ' in r.get('fgts_detalhe', '') else "")
+                + "</td>"
                 f"<td style='padding:6px;'>{fmt(r['guia_fgts'])}</td>"
                 f"<td style='padding:6px; background-color:#{cor[r['status_fgts']]};'>{icone[r['status_fgts']]} {r['status_fgts']}</td>"
                 f"<td style='padding:6px;'>{fmt(r['esperado_inss'])}</td>"
