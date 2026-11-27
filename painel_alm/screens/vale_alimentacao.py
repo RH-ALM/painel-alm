@@ -5,7 +5,9 @@ import datetime as dt
 import pandas as pd
 
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'lib'))
+import importlib
 import vale_calc as V
+V = importlib.reload(V)   # pega alterações da lib sem precisar reiniciar o painel
 
 st.title("🍽️ Reembolso das Despesas Diárias")
 st.caption(
@@ -14,8 +16,7 @@ st.caption(
 )
 
 c1, c2 = st.columns(2)
-_hoje = dt.date.today().replace(day=1) - dt.timedelta(days=1)
-competencia = c1.text_input("Competência", value=_hoje.strftime("%m/%Y"), help="mês/ano, ex.: 11/2026", key="va_comp")
+competencia = c1.text_input("Competência", value=dt.date.today().strftime("%m/%Y"), help="mês/ano, ex.: 11/2026", key="va_comp2")
 feriados_txt = c2.text_input("Feriados extras (dd/mm/aaaa, separados por vírgula)", value="", key="va_fer2",
                              help="Nacionais e 09/03 de Joinville já entram sozinhos.")
 try:
